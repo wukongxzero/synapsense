@@ -1,94 +1,121 @@
 #include <Arduino.h>
-#include <Wire.h>          // Uncomment for I2C IMUs (e.g., MPU6050, BMI270, LSM6DS3)
+#include <LSM6DS3.h>
+#include <Wire.h>
+#include <mbed.h>
 
-//add imu sample here 
+
+// Hardware & Sampling Configuration
+LSM6DS3 myIMU(I2C_MODE, 0x6A); // XIAO nRF52840 Sense onboard IMU address
+
+constexpr uint32_t SAMPLE_RATE_HZ   = 100;
+constexpr uint32_t SAMPLE_PERIOD_US = 1000000 / SAMPLE_RATE_HZ; // 10,000 us (10 ms)
+
+// SynapSense spec: 2-5 second overlapping windows
+// 250 samples @ 100 Hz = 2.5s window; step of 125 samples = 50% overlap (1.25s)
+constexpr size_t WINDOW_SIZE = 250;
+constexpr size_t STEP_SIZE   = 125;
+
+// Step 4: Ring Buffer (2.5s Sliding Window)
 struct ImuSample {
   uint32_t timestamp_ms;
-  float ax, ay, az;
-  float gx, gy, gz;
+  float ax, ay, az; // Linear acceleration (g)
+  float gx, gy, gz; // Angular velocity (dps)
 };
 
-constexpr size_t BUFFER_SIZE = 128; // Adjust to your analysis window size
-ImuSample ringBuffer[BUFFER_SIZE];
+ImuSample ringBuffer[WINDOW_SIZE];
 size_t writeIndex = 0;
-size_t sampleCount = 0;
+size_t totalSamples = 0;
+size_t samplesSinceLastEval = 0;
 
-// Returns true when a full window of samples has been collected
+// Returns true when the buffer is primed AND a new overlapping step is ready
 bool pushSample(const ImuSample& sample) {
   ringBuffer[writeIndex] = sample;
-  writeIndex = (writeIndex + 1) % BUFFER_SIZE; // Wrap around
+  writeIndex = (writeIndex + 1) % WINDOW_SIZE;
 
-  if (sampleCount < BUFFER_SIZE) {
-    sampleCount++;
+  if (totalSamples < WINDOW_SIZE) {
+    totalSamples++;
   }
-  return (sampleCount == BUFFER_SIZE);
-}
-//timer flag set 
-volatile bool sampleTimerFlag = false;
-constexpr uint32_t SAMPLE_INTERVAL_US = 10000; // 100 Hz (10,000 us)
+  samplesSinceLastEval++;
 
-// Hardware timer ISR (or fallback millis/micros check)
-// On ESP32 / NRF52 / RP2040, attach your hardware timer callback here:
-void onSampleTimer() {
+  if (totalSamples == WINDOW_SIZE && samplesSinceLastEval >= STEP_SIZE) {
+    samplesSinceLastEval = 0;
+    return true;
+  }
+  return false;
+}
+
+// Helper to read samples in chronological order (oldest = 0, newest = WINDOW_SIZE - 1)
+ImuSample getWindowSample(size_t logicalIndex) {
+  size_t physicalIndex = (writeIndex + logicalIndex) % WINDOW_SIZE;
+  return ringBuffer[physicalIndex];
+}
+
+// Step 3: Mbed Hardware Ticker Flag
+mbed::Ticker sampleTicker;
+volatile bool sampleTimerFlag = false;
+
+void onSampleTick() {
   sampleTimerFlag = true;
 }
 
-// ==========================================
-// 3. IMU Read Wrapper (Step 2)
-// ==========================================
-bool initIMU() {
-  // TODO: Call your IMU .begin() here
-  return true;
+void setupSampleTimer() {
+  sampleTicker.attach_us(&onSampleTick, SAMPLE_PERIOD_US);
 }
 
+// Step 2: LSM6DS3 IMU Read
 ImuSample readIMU() {
   ImuSample s;
   s.timestamp_ms = millis();
-  // TODO: Replace dummy values with your library's accel/gyro getters
-  s.ax = 0.0f; s.ay = 0.0f; s.az = 9.81f;
-  s.gx = 0.0f; s.gy = 0.0f; s.gz = 0.0f;
+  s.ax = myIMU.readFloatAccelX();
+  s.ay = myIMU.readFloatAccelY();
+  s.az = myIMU.readFloatAccelZ();
+  s.gx = myIMU.readFloatGyroX();
+  s.gy = myIMU.readFloatGyroY();
+  s.gz = myIMU.readFloatGyroZ();
   return s;
 }
 
-// ==========================================
 // Setup & Main Loop
-// ==========================================
-uint32_t lastMicros = 0; // Fallback timer if hardware timer isn't wired up yet
-
 void setup() {
   Serial.begin(115200);
   pinMode(LED_RED, OUTPUT);
+  pinMode(LED_BLUE, OUTPUT);
+  digitalWrite(LED_RED, HIGH);  // XIAO LEDs are active-LOW (HIGH = off)
+  digitalWrite(LED_BLUE, HIGH);
 
-  if (!initIMU()) {
-    Serial.println("IMU init failed!");
-    while (1) { delay(100); }
+  if (myIMU.begin() != 0) {
+    // Blink red rapidly if IMU initialization fails
+    while (1) {
+      digitalWrite(LED_RED, !digitalRead(LED_RED));
+      delay(200);
+    }
   }
 
-  // TODO: Start your board's hardware timer to call onSampleTimer() every 10ms
+  setupSampleTimer();
 }
 
 void loop() {
-  // Software fallback so this compiles & runs identically until HW timer is set
-  uint32_t now = micros();
-  //polled software timer
-  if (now - lastMicros >= SAMPLE_INTERVAL_US) {
-    lastMicros = now;
-    onSampleTimer();
-  }
-
-  // Only read the IMU when the timer flag fires
   if (sampleTimerFlag) {
     sampleTimerFlag = false;
 
-    ImuSample latest = readIMU();
-    bool windowFull = pushSample(latest);
+    ImuSample sample = readIMU();
+    bool windowReady = pushSample(sample);
 
-    if (windowFull) {
-      // Toggle LED each time a full window is ready (or stream over Serial)
-      digitalWrite(LED_RED, !digitalRead(LED_RED));
-      
-      // Optional: reset sampleCount = 0 if you want non-overlapping windows
-      // Leave it at BUFFER_SIZE if you want a sliding window!
+    // Output CSV line for Python capture script: t,ax,ay,az,gx,gy,gz
+    Serial.print(sample.timestamp_ms); Serial.print(',');
+    Serial.print(sample.ax, 4);        Serial.print(',');
+    Serial.print(sample.ay, 4);        Serial.print(',');
+    Serial.print(sample.az, 4);        Serial.print(',');
+    Serial.print(sample.gx, 2);        Serial.print(',');
+    Serial.print(sample.gy, 2);        Serial.print(',');
+    Serial.println(sample.gz, 2);
+
+    if (windowReady) {
+      // Toggle blue LED every 1.25s once the 2.5s sliding window is active
+      digitalWrite(LED_BLUE, !digitalRead(LED_BLUE));
+
+      // TODO (Step 5): Run feature extraction (magnitude, energy, dominant freq)
+      // using getWindowSample(0 ... WINDOW_SIZE - 1)
     }
   }
 }
