@@ -3,6 +3,7 @@
 #include <Wire.h>
 #include <mbed.h>
 #include <math.h>
+#include "detector.h"
 
 // Uncomment to stream CSV over USB Serial
 #define RECORD_CSV
@@ -163,6 +164,20 @@ WindowFeatures extractFeatures(bool isWindowValid) {
   return f;
 }
 
+// S4 detector + alert output
+det::Detector detector;
+volatile bool seizureAlertPending = false;  // for Zhidong's BLE code: send a notification, then clear it
+
+// Local alert (spec: on-device LED required). Red LED on until the cooldown ends.
+// BLE hand-off: Zhidong's code checks seizureAlertPending (or replace this body with a call into BLE).
+void onSeizureAlert(uint32_t timestamp_ms) {
+  digitalWrite(LED_RED, LOW);  // XIAO LEDs are active LOW
+  seizureAlertPending = true;
+#ifdef RECORD_CSV
+  if (Serial) { Serial.print("#ALERT,t_ms="); Serial.println(timestamp_ms); }
+#endif
+}
+
 // Mbed Hardware Ticker Counter
 mbed::Ticker sampleTicker;
 volatile uint32_t isrTickCount = 0;
@@ -271,6 +286,9 @@ void loop() {
       uint32_t tStart = micros();
       bool isValid = (prevHalfErrors == 0 && currHalfErrors == 0);
       WindowFeatures feat = extractFeatures(isValid);
+      det::Event ev = detector.update(feat.valid, feat.rmsDynamic_g, feat.dominantFreq_Hz);
+      if (ev == det::Event::Alert) onSeizureAlert(sample.timestamp_ms);
+      if (detector.state() == det::State::Normal) digitalWrite(LED_RED, HIGH);  // alert LED off after cooldown
       uint32_t execUs = micros() - tStart;
 
       // Current 125-sample hop becomes the previous half for the next overlapping window
@@ -286,6 +304,8 @@ void loop() {
         Serial.print(",dom_hz=");        Serial.print(feat.dominantFreq_Hz, 2);
         Serial.print(",peak_mag=");      Serial.print(feat.peakPower, 2);
         Serial.print(",read_err=");      Serial.print(readErrors);
+        Serial.print(",state=");         Serial.print(det::stateName(detector.state()));
+        Serial.print(",count=");         Serial.print(detector.count());
         Serial.print(",calc_us=");       Serial.println(execUs);
       }
 #endif

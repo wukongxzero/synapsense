@@ -1,0 +1,86 @@
+// detector.h - S4: two-stage seizure detector (candidate -> confirm -> alert -> cooldown).
+// Pure C++ (no Arduino includes) so it runs in the native unit tests too.
+//
+// Input: one feature set per 2.5 s window (a new window every 1.25 s).
+// Stage 1, candidate (spec l.183): the window moves hard AND rhythmically in the seizure band.
+// Stage 2, confirm   (spec l.184): the candidate persists for CONFIRM_WINDOWS windows in a row.
+// Then one alert, then a cooldown so one event = one alert.
+//
+// All thresholds are STARTING VALUES: tune them from the recorded S2 CSVs (rest, walking, typing,
+// brushing teeth, hard rhythmic shaking) so shaking separates from everything else.
+#pragma once
+#include <cstdint>
+
+namespace det {
+
+// ---- tunables -----------------------------------------------------------------------------------
+constexpr float RMS_ON_G        = 0.30f;  // enter: dynamic accel RMS above this (g)      TUNE from CSVs
+constexpr float RMS_OFF_G       = 0.20f;  // stay:  hysteresis, lower than RMS_ON_G       TUNE
+constexpr float BAND_LO_HZ      = 2.5f;   // rhythmic band (vault: ~3-6 Hz; widened by one 0.39 Hz bin each side)
+constexpr float BAND_HI_HZ      = 6.5f;
+constexpr uint8_t CONFIRM_WINDOWS  = 3;   // 3 in a row ~ 2.5 + 2 x 1.25 = 5 s of shaking before the alert
+constexpr uint8_t COOLDOWN_WINDOWS = 24;  // 24 x 1.25 s = 30 s quiet time after an alert
+
+enum class State : uint8_t { Normal, Suspect, Alert, Cooldown };
+enum class Event : uint8_t { None, Alert };
+
+inline const char* stateName(State s) {
+  switch (s) {
+    case State::Normal:   return "normal";
+    case State::Suspect:  return "suspect";
+    case State::Alert:    return "alert";
+    case State::Cooldown: return "cooldown";
+  }
+  return "?";
+}
+
+class Detector {
+ public:
+  // Call once per window. valid = no missed ticks / read errors in the window.
+  Event update(bool valid, float rmsDynamic_g, float dominantFreq_Hz) {
+    // A window with gaps gives no evidence either way: hold the state, don't count it.
+    if (!valid) return Event::None;
+
+    const bool inBand = dominantFreq_Hz >= BAND_LO_HZ && dominantFreq_Hz <= BAND_HI_HZ;
+    // Hysteresis: once suspecting, the lower threshold keeps the count going.
+    const float rmsThreshold = (state_ == State::Suspect) ? RMS_OFF_G : RMS_ON_G;
+    const bool candidate = inBand && rmsDynamic_g > rmsThreshold;
+
+    switch (state_) {
+      case State::Normal:
+        if (candidate) { state_ = State::Suspect; count_ = 1; }
+        break;
+
+      case State::Suspect:
+        if (!candidate) { state_ = State::Normal; count_ = 0; break; }
+        if (++count_ >= CONFIRM_WINDOWS) {
+          state_ = State::Alert;
+          ++alerts_;
+          return Event::Alert;  // fire exactly once, on the transition
+        }
+        break;
+
+      case State::Alert:  // the window after the alert starts the cooldown
+        state_ = State::Cooldown;
+        count_ = 1;
+        break;
+
+      case State::Cooldown:
+        if (++count_ >= COOLDOWN_WINDOWS) { state_ = State::Normal; count_ = 0; }
+        break;
+    }
+    return Event::None;
+  }
+
+  State state() const { return state_; }
+  uint8_t count() const { return count_; }
+  uint32_t alerts() const { return alerts_; }
+  void reset() { state_ = State::Normal; count_ = 0; }
+
+ private:
+  State state_ = State::Normal;
+  uint8_t count_ = 0;
+  uint32_t alerts_ = 0;
+};
+
+}  // namespace det
