@@ -22,7 +22,7 @@ Ticker ISR (every 10 ms)          loop()  (normal code, runs as fast as it can)
                             detector.update() ── candidate? 3 in a row? → ALERT
                                   │
                                   ▼
-                            onSeizureAlert()  ── red LED on, #ALERT line, flag for BLE
+                            onSeizureAlert()  ── red LED on, #ALERT line, event queued for the phone
 ```
 
 Three numbers are design choices; everything else follows from them or from the datasheet:
@@ -75,8 +75,8 @@ Returns a `WindowFeatures`. The arrays are `static` so the 3 KB of buffers aren'
 
 ### Alert output (lines 168–180)
 - **`detector`**: the S4 detector object (see `detector.h`).
-- **`seizureAlertPending`**: set to `true` on an alert. **Hand-off to the BLE code (Zhidong):** send the phone notification, then set it back to `false`.
-- **`onSeizureAlert(timestamp_ms)`**: red LED on (XIAO LEDs are on when LOW), set the flag, print `#ALERT,t_ms=…`.
+- **`onSeizureAlert(timestamp_ms)`** turns on the active-low red LED, queues the event time in `phoneAlerts`, and prints `#ALERT,t_ms=…` when USB logging is open.
+- **`phoneAlerts.poll()`** services ArduinoBLE between sampling ticks. A subscribed phone gets `ALERT,<timestamp_ms>` once for each queued event. While disconnected the newest unsent event replaces the previous one. The [phone test](../README.md#test-the-watch-with-a-phone) lists the device name, UUIDs, and expected output.
 
 ### Timer (lines 182–189)
 - **`sampleTicker`**: hardware timer, fires `onSampleTick()` every 10 ms.
@@ -96,7 +96,7 @@ In this order, and the order matters:
 3. `myIMU.begin()`: if the IMU doesn't answer, blink red forever (fail loudly).
 4. `Wire1.setClock(400000)`: fast I2C on the IMU's own bus (`Wire1`, not `Wire`).
 5. **BDU on** (CTRL3_C bit 6): the IMU won't update a value halfway through our read.
-6. Start the 10 ms timer last, so sampling only starts when everything is ready.
+6. Start BLE advertising, then start the 10 ms sampling timer. A failed radio startup leaves local detection and the red LED available.
 
 ### `loop()` (line 244)
 Runs over and over; does real work only when a new tick has arrived:

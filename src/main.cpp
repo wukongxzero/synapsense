@@ -3,6 +3,7 @@
 #include <Wire.h>
 #include <mbed.h>
 #include <math.h>
+#include "ble_alerts.h"
 #include "detector.h"
 
 // Uncomment to stream CSV over USB Serial
@@ -166,13 +167,12 @@ WindowFeatures extractFeatures(bool isWindowValid) {
 
 // S4 detector + alert output
 det::Detector detector;
-volatile bool seizureAlertPending = false;  // for Zhidong's BLE code: send a notification, then clear it
+BleAlerts phoneAlerts;
 
 // Local alert (spec: on-device LED required). Red LED on until the cooldown ends.
-// BLE hand-off: Zhidong's code checks seizureAlertPending (or replace this body with a call into BLE).
 void onSeizureAlert(uint32_t timestamp_ms) {
   digitalWrite(LED_RED, LOW);  // XIAO LEDs are active LOW
-  seizureAlertPending = true;
+  phoneAlerts.record(timestamp_ms);
 #ifdef RECORD_CSV
   if (Serial) { Serial.print("#ALERT,t_ms="); Serial.println(timestamp_ms); }
 #endif
@@ -238,6 +238,11 @@ void setup() {
   ctrl3 |= (1 << 6);
   myIMU.writeRegister(REG_CTRL3_C, ctrl3);
 
+  if (!phoneAlerts.begin()) {
+#ifdef RECORD_CSV
+    if (Serial) Serial.println("#BLE,start_failed");
+#endif
+  }
   sampleTicker.attach_us(&onSampleTick, SAMPLE_PERIOD_US);
 }
 
@@ -310,5 +315,8 @@ void loop() {
       }
 #endif
     }
+  } else {
+    // Service the radio between samples, including when no phone is connected.
+    phoneAlerts.poll();
   }
 }
