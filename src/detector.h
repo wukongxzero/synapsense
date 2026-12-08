@@ -19,7 +19,7 @@ constexpr float RMS_OFF_G       = 0.20f;  // stay:  hysteresis, lower than RMS_O
 constexpr float BAND_LO_HZ      = 2.5f;   // rhythmic band (vault: ~3-6 Hz; widened by one 0.39 Hz bin each side)
 constexpr float BAND_HI_HZ      = 6.5f;
 constexpr uint8_t CONFIRM_WINDOWS  = 3;   // 3 in a row ~ 2.5 + 2 x 1.25 = 5 s of shaking before the alert
-constexpr uint8_t COOLDOWN_WINDOWS = 24;  // 24 x 1.25 s = 30 s quiet time after an alert
+constexpr uint8_t COOLDOWN_WINDOWS = 24;  // at least 30 s of valid windows before rearming
 
 enum class State : uint8_t { Normal, Suspect, Alert, Cooldown };
 enum class Event : uint8_t { None, Alert };
@@ -42,8 +42,8 @@ class Detector {
     if (!valid) return Event::None;
 
     const bool inBand = dominantFreq_Hz >= BAND_LO_HZ && dominantFreq_Hz <= BAND_HI_HZ;
-    // Hysteresis: once suspecting, the lower threshold keeps the count going.
-    const float rmsThreshold = (state_ == State::Suspect) ? RMS_OFF_G : RMS_ON_G;
+    // After entry, the lower threshold keeps the same motion episode active.
+    const float rmsThreshold = (state_ == State::Normal) ? RMS_ON_G : RMS_OFF_G;
     const bool candidate = inBand && rmsDynamic_g > rmsThreshold;
 
     switch (state_) {
@@ -62,11 +62,16 @@ class Detector {
 
       case State::Alert:  // the window after the alert starts the cooldown
         state_ = State::Cooldown;
-        count_ = 1;
-        break;
-
+        count_ = 0;
+        releaseSeen_ = false;
+        // Fall through to evaluate this first valid post-alert window.
       case State::Cooldown:
-        if (++count_ >= COOLDOWN_WINDOWS) { state_ = State::Normal; count_ = 0; }
+        if (!candidate) releaseSeen_ = true;
+        if (count_ < COOLDOWN_WINDOWS) ++count_;
+        if (count_ == COOLDOWN_WINDOWS && releaseSeen_) {
+          state_ = State::Normal;
+          count_ = 0;
+        }
         break;
     }
     return Event::None;
@@ -80,6 +85,7 @@ class Detector {
  private:
   State state_ = State::Normal;
   uint8_t count_ = 0;
+  bool releaseSeen_ = false;
   uint32_t alerts_ = 0;
 };
 

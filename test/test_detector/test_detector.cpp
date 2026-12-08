@@ -31,7 +31,31 @@ void test_alert_after_exactly_confirm_windows() {
 
 void test_long_seizure_gives_one_alert() {   // one event = one alert (cooldown)
   Detector d;
-  TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS + det::COOLDOWN_WINDOWS - 1, true, SHAKE_RMS, SHAKE_HZ));
+  TEST_ASSERT_EQUAL(1, feed(d, 12 * det::COOLDOWN_WINDOWS, true, SHAKE_RMS, SHAKE_HZ));
+  TEST_ASSERT_EQUAL(State::Cooldown, d.state());
+  TEST_ASSERT_EQUAL(det::COOLDOWN_WINDOWS, d.count());
+}
+
+void test_rearming_requires_a_valid_release() {
+  Detector d;
+  const float between = (det::RMS_ON_G + det::RMS_OFF_G) / 2;
+  feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ);
+  feed(d, det::COOLDOWN_WINDOWS + 2, true, between, SHAKE_HZ);
+  feed(d, 1, false, CALM_RMS, CALM_HZ);
+  TEST_ASSERT_EQUAL(0, feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ));
+
+  feed(d, 1, true, det::RMS_OFF_G, SHAKE_HZ);
+  TEST_ASSERT_EQUAL(State::Normal, d.state());
+  TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ));
+}
+
+void test_release_during_cooldown_allows_a_separate_event() {
+  Detector d;
+  feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ);
+  feed(d, 1, true, SHAKE_RMS, CALM_HZ);  // motion left the alert frequency band
+  TEST_ASSERT_EQUAL(0, feed(d, det::COOLDOWN_WINDOWS - 1, true, SHAKE_RMS, SHAKE_HZ));
+  TEST_ASSERT_EQUAL(State::Normal, d.state());
+  TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ));
 }
 
 void test_rearms_after_cooldown() {
@@ -88,6 +112,8 @@ int main(int, char**) {
   RUN_TEST(test_rest_never_alerts);
   RUN_TEST(test_alert_after_exactly_confirm_windows);
   RUN_TEST(test_long_seizure_gives_one_alert);
+  RUN_TEST(test_rearming_requires_a_valid_release);
+  RUN_TEST(test_release_during_cooldown_allows_a_separate_event);
   RUN_TEST(test_rearms_after_cooldown);
   RUN_TEST(test_short_burst_does_not_alert);
   RUN_TEST(test_wrong_frequency_is_not_candidate);

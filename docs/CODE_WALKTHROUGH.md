@@ -126,29 +126,31 @@ Pure C++ (no Arduino), so the same code runs in the laptop tests.
 | `RMS_OFF_G` | 0.20 g | once suspecting, this lower level is enough to *keep* counting (hysteresis: no flicker around one threshold) |
 | `BAND_LO_HZ` / `BAND_HI_HZ` | 2.5–6.5 Hz | the rhythm must be in this band (walking is slower, small vibrations faster) |
 | `CONFIRM_WINDOWS` | 3 | windows in a row before alerting ≈ 5 s of shaking |
-| `COOLDOWN_WINDOWS` | 24 | ≈ 30 s of quiet after an alert, so one seizure = one alert |
+| `COOLDOWN_WINDOWS` | 24 | Minimum valid windows after an alert. Rearming also requires a valid window at or below the reset threshold, or outside the frequency band. |
 
 ### States
 ```
-NORMAL ──candidate──► SUSPECT (count 1, 2, …) ──3 in a row──► ALERT ──► COOLDOWN (24 windows) ──► NORMAL
+NORMAL ──candidate──► SUSPECT (count 1, 2, …) ──3 in a row──► ALERT ──► COOLDOWN (24 windows + release seen) ──► NORMAL
    ▲                      │
    └── not a candidate ───┘ (count resets)
 ```
-- **Candidate** = rhythm in the band **and** RMS above the threshold (0.30, or 0.20 while already suspecting).
+- **Candidate** = rhythm in the band **and** RMS above 0.30 g to start an episode, or above 0.20 g to keep it active.
 - **`update(valid, rms, hz)`** is called once per window and returns `Event::Alert` **only on the one window** where the confirm count is reached.
 - **Invalid windows** (gaps) return immediately: they neither count towards an alert nor reset the count, because a window with missing samples is no evidence either way.
 - `state()`, `count()`, `alerts()` are read-only views used for printing and tests.
 
 ---
 
-## `test/test_detector/test_detector.cpp`: 10 laptop tests
+## `test/test_detector/test_detector.cpp`: 12 laptop tests
 Run: `pio test -e native`. Each test is one rule:
 
 | Test | Rule it proves |
 |---|---|
 | rest never alerts | 200 calm windows → 0 alerts |
 | alert after exactly confirm windows | 2 shaking windows → nothing; the 3rd → alert |
-| long seizure gives one alert | continuous shaking through the cooldown → exactly 1 alert |
+| long seizure gives one alert | continuous shaking across 12 cooldown periods → exactly 1 alert |
+| rearming requires a valid release | motion above the lower threshold and invalid quiet windows keep the original episode active |
+| release during cooldown allows a separate event | a valid release is remembered even if the next motion starts before the cooldown expires |
 | rearms after cooldown | after the cooldown a new seizure alerts again (2 total) |
 | short burst does not alert | 2 shaking windows then calm → back to normal, no alert |
 | wrong frequency is not candidate | strong but 1.5 Hz (walking) or 12 Hz → no alert |
