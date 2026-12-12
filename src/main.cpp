@@ -24,10 +24,13 @@ constexpr uint32_t MAX_GAPS_PER_WINDOW = 3;   // <=3 of 250 samples missing (~1%
 
 
 
-// LSM6DS3 Register & Scale Constants (±4g, ±500 dps)
+// LSM6DS3 Register & Scale Constants (±8g, ±500 dps)
 constexpr uint8_t REG_CTRL3_C      = 0x12;
 constexpr uint8_t REG_OUTX_L_G     = 0x22;
-constexpr float   ACCEL_SCALE_G    = 4.0f / 32768.0f;   // 0.000122 g/LSB
+// ±8 g: hard shaking reached 3.47 g on one axis in the 12-12 recordings, too close to ±4 g.
+constexpr float   ACCEL_RANGE_G    = 8.0f;
+constexpr float   ACCEL_SCALE_G    = 0.000244f;  // 0.244 mg/LSB at ±8 g (datasheet)
+constexpr float   ACCEL_CLIP_G     = 0.98f * ACCEL_RANGE_G;  // an axis at/above this = saturated
 constexpr float   GYRO_SCALE_DPS   = 0.0175f; // 17.50 mdps/LSB
 
 struct ImuSample {
@@ -42,6 +45,8 @@ struct WindowFeatures {
   float signalEnergy;
   float dominantFreq_Hz;
   float peakPower;
+  float gyroMean_dps;     // mean |angular rate| over the window (rotation, spec §2/§5)
+  uint32_t clipped;       // samples with an accel axis at the range limit (sensor-quality flag)
   bool  valid;
 };
 
@@ -126,10 +131,14 @@ WindowFeatures extractFeatures(bool isWindowValid) {
   static float vImag[FFT_SIZE];
 
   float sumMag = 0.0f;
+  float sumGyro = 0.0f;
+  uint32_t clipped = 0;
   for (size_t i = 0; i < WINDOW_SIZE; i++) {
     ImuSample s = getWindowSample(i);
     mag[i] = sqrtf(s.ax * s.ax + s.ay * s.ay + s.az * s.az);
     sumMag += mag[i];
+    sumGyro += sqrtf(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz);
+    if (fabsf(s.ax) >= ACCEL_CLIP_G || fabsf(s.ay) >= ACCEL_CLIP_G || fabsf(s.az) >= ACCEL_CLIP_G) clipped++;
   }
   float meanMag = sumMag / static_cast<float>(WINDOW_SIZE);
 
@@ -166,6 +175,8 @@ WindowFeatures extractFeatures(bool isWindowValid) {
   f.rmsDynamic_g    = sqrtf(f.signalEnergy);
   f.dominantFreq_Hz = (static_cast<float>(peakBin) * SAMPLE_RATE_HZ) / static_cast<float>(FFT_SIZE);
   f.peakPower       = maxSpecMag;
+  f.gyroMean_dps    = sumGyro / static_cast<float>(WINDOW_SIZE);
+  f.clipped         = clipped;
   f.valid           = isWindowValid;
   return f;
 }
@@ -189,8 +200,24 @@ volatile uint32_t isrTickCount = 0;
 uint32_t processedTicks = 0;
 uint32_t readErrors = 0;
 
+// The ticker ISR only counts and wakes loop(). While loop() is blocked on the flag the RTOS
+// runs the BLE/USB threads or its idle thread, which puts the CPU to sleep (WFI) until the
+// next interrupt: no busy-waiting between 10 ms ticks.
+rtos::EventFlags tickFlag;
+constexpr uint32_t TICK_FLAG = 1;
+
 void onSampleTick() {
   isrTickCount++;
+  tickFlag.set(TICK_FLAG);  // ISR-safe
+}
+
+// Share of time loop() spent blocked waiting for the next tick (reset each report).
+uint32_t blockedUs = 0, statsStartUs = 0;
+uint32_t blockedPct() {
+  uint32_t now = micros(), span = now - statsStartUs;
+  uint32_t pct = span ? static_cast<uint32_t>((100ULL * blockedUs) / span) : 0;
+  blockedUs = 0; statsStartUs = now;
+  return pct;
 }
 
 // ---- IMU hardware FIFO ---------------------------------------------------------------------
@@ -293,7 +320,7 @@ void setup() {
 
   // Configure IMU settings BEFORE begin()
   myIMU.settings.accelEnabled    = 1;
-  myIMU.settings.accelRange      = 4;   // ±4 g
+  myIMU.settings.accelRange      = 8;   // ±8 g
   myIMU.settings.accelSampleRate = 104; // 104 Hz
   myIMU.settings.accelBandWidth  = 50;  // 50 Hz anti-aliasing filter
   myIMU.settings.gyroEnabled     = 1;
@@ -331,10 +358,15 @@ void setup() {
   }
   for(size_t i = 0; i<WINDOW_SIZE;i++){
   hannTable[i] = 0.5f * (1.0f - cosf((2.0f * kPi * i) / (WINDOW_SIZE - 1)));  }
-  sampleTicker.attach_us(&onSampleTick, DRAIN_PERIOD_US);
+  statsStartUs = micros();
+  sampleTicker.attach(&onSampleTick, std::chrono::microseconds(DRAIN_PERIOD_US));
 }
 
 void loop() {
+  uint32_t t0 = micros();
+  tickFlag.wait_any(TICK_FLAG);  // block (CPU sleeps) until the 10 ms ticker fires
+  blockedUs += micros() - t0;
+
   noInterrupts();
   uint32_t currentTicks = isrTickCount;
   interrupts();
@@ -342,10 +374,8 @@ void loop() {
   if (currentTicks != processedTicks) {
     processedTicks = currentTicks;  // a late or skipped tick is harmless: the FIFO kept the samples
     drainFifo();
-  } else {
-    // Service the radio between FIFO checks, including when no phone is connected.
-    phoneAlerts.poll();
   }
+  phoneAlerts.poll();  // service the radio once per tick, including when no phone is connected
 }
 
 // One IMU sample: ring buffer, CSV, and (every STEP_SIZE samples) features + detector.
@@ -382,7 +412,7 @@ void handleSample(const ImuSample& sample) {
       uint32_t windowGaps = prevHalfErrors + currHalfErrors; //missed and failed samples 
       bool isValid = (windowGaps <= MAX_GAPS_PER_WINDOW);
       WindowFeatures feat = extractFeatures(isValid);
-      det::Event ev = detector.update(feat.valid, feat.rmsDynamic_g, feat.dominantFreq_Hz);
+      det::Event ev = detector.update(feat.valid, feat.rmsDynamic_g, feat.dominantFreq_Hz, feat.gyroMean_dps);
       if (ev == det::Event::Alert) onSeizureAlert(sample.timestamp_ms);
       if (detector.state() == det::State::Normal) digitalWrite(LED_RED, HIGH);  // alert LED off after cooldown
       uint32_t execUs = micros() - tStart;
@@ -401,6 +431,9 @@ void handleSample(const ImuSample& sample) {
         Serial.print(",peak_mag=");      Serial.print(feat.peakPower, 2);
         Serial.print(",read_err=");      Serial.print(readErrors);
         Serial.print(",gaps=");          Serial.print(windowGaps);
+        Serial.print(",gyro_dps=");      Serial.print(feat.gyroMean_dps, 1);
+        Serial.print(",clip=");          Serial.print(feat.clipped);
+        Serial.print(",blocked_pct=");   Serial.print(blockedPct());
         Serial.print(",state=");         Serial.print(det::stateName(detector.state()));
         Serial.print(",count=");         Serial.print(detector.count());
         Serial.print(",calc_us=");       Serial.println(execUs);
