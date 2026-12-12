@@ -14,8 +14,8 @@
 namespace det {
 
 // ---- tunables -----------------------------------------------------------------------------------
-constexpr float RMS_ON_G        = 0.30f;  // enter: dynamic accel RMS above this (g)      TUNE from CSVs
-constexpr float RMS_OFF_G       = 0.20f;  // stay:  hysteresis, lower than RMS_ON_G       TUNE
+constexpr float RMS_ON_G        = 0.40f;  // enter: dynamic accel RMS above this (g). Tuned 12-12 from logs/: negatives in-band max 0.34 g (walking), shaking 0.5-0.9 g
+constexpr float RMS_OFF_G       = 0.27f;  // stay: hysteresis, ~2/3 of RMS_ON_G
 constexpr float BAND_LO_HZ      = 2.5f;   // rhythmic band (vault: ~3-6 Hz; widened by one 0.39 Hz bin each side)
 constexpr float BAND_HI_HZ      = 6.5f;
 constexpr uint8_t CONFIRM_WINDOWS  = 3;   // 3 in a row ~ 2.5 + 2 x 1.25 = 5 s of shaking before the alert
