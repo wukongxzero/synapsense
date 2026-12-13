@@ -51,8 +51,11 @@ struct WindowFeatures {
   float peakPower;
   float gyroMean_dps;     // mean |angular rate| over the window (rotation, spec §2/§5)
   uint32_t clipped;       // samples with an accel axis at the range limit (sensor-quality flag)
+  char  dominantAxis;     // ★ C: 'x', 'y', or 'z'
   bool  valid;
 };
+
+
 
 ImuSample ringBuffer[WINDOW_SIZE];
 size_t writeIndex = 0;
@@ -137,22 +140,67 @@ WindowFeatures extractFeatures(bool isWindowValid) {
   float sumMag = 0.0f;
   float sumGyro = 0.0f;
   uint32_t clipped = 0;
+
+  // ★ A1: per-axis running totals
+  float sumX = 0.0f, sumSqX = 0.0f;
+  float sumY = 0.0f, sumSqY = 0.0f;
+  float sumZ = 0.0f, sumSqZ = 0.0f;
+
   for (size_t i = 0; i < WINDOW_SIZE; i++) {
     ImuSample s = getWindowSample(i);
     mag[i] = sqrtf(s.ax * s.ax + s.ay * s.ay + s.az * s.az);
     sumMag += mag[i];
     sumGyro += sqrtf(s.gx * s.gx + s.gy * s.gy + s.gz * s.gz);
     if (fabsf(s.ax) >= ACCEL_CLIP_G || fabsf(s.ay) >= ACCEL_CLIP_G || fabsf(s.az) >= ACCEL_CLIP_G) clipped++;
+
+    // ★ A2: accumulate ax, ay, az into running totals
+    sumX += s.ax;
+    sumSqX += s.ax * s.ax;
+    sumY += s.ay;
+    sumSqY += s.ay * s.ay;
+    sumZ += s.az;
+    sumSqZ += s.az * s.az;
   }
-  float meanMag = sumMag / static_cast<float>(WINDOW_SIZE);
+
+  const float invN = 1.0f / static_cast<float>(WINDOW_SIZE);
+  float meanMag = sumMag * invN;
+
+  // ★ A3: compute variance per axis and pick the largest
+  float meanX = sumX * invN;
+  float meanY = sumY * invN;
+  float meanZ = sumZ * invN;
+
+  float varX = (sumSqX * invN) - (meanX * meanX);
+  float varY = (sumSqY * invN) - (meanY * meanY);
+  float varZ = (sumSqZ * invN) - (meanZ * meanZ);
+
+  char dominantAxis = 'x';
+  float maxVar = varX;
+  float dominantMean = meanX;
+
+  if (varY > maxVar) {
+    maxVar = varY;
+    dominantAxis = 'y';
+    dominantMean = meanY;
+  }
+  if (varZ > maxVar) {
+    maxVar = varZ;
+    dominantAxis = 'z';
+    dominantMean = meanZ;
+  }
 
   float sumSqDynamic = 0.0f;
   for (size_t i = 0; i < WINDOW_SIZE; i++) {
     float dynamicMag = mag[i] - meanMag;
     sumSqDynamic += dynamicMag * dynamicMag;
 
+    // ★ B: re-fetch sample and feed chosen axis minus its mean into FFT
+    ImuSample s = getWindowSample(i);
+    float axisVal = (dominantAxis == 'x') ? s.ax :
+                    (dominantAxis == 'y') ? s.ay : s.az;
+
     float hann = hannTable[i];
-    vReal[i] = dynamicMag * hann;
+    vReal[i] = (axisVal - dominantMean) * hann;
     vImag[i] = 0.0f;
   }
 
@@ -175,15 +223,18 @@ WindowFeatures extractFeatures(bool isWindowValid) {
 
   WindowFeatures f;
   f.meanMag_g       = meanMag;
-  f.signalEnergy    = sumSqDynamic / static_cast<float>(WINDOW_SIZE);
+  f.signalEnergy    = sumSqDynamic * invN;
   f.rmsDynamic_g    = sqrtf(f.signalEnergy);
   f.dominantFreq_Hz = (static_cast<float>(peakBin) * SAMPLE_RATE_HZ) / static_cast<float>(FFT_SIZE);
   f.peakPower       = maxSpecMag;
-  f.gyroMean_dps    = sumGyro / static_cast<float>(WINDOW_SIZE);
+  f.gyroMean_dps    = sumGyro * invN;
   f.clipped         = clipped;
+  f.dominantAxis    = dominantAxis;   // ★ C
   f.valid           = isWindowValid;
   return f;
 }
+
+
 
 // S4 detector + alert output
 det::Detector detector;
@@ -435,8 +486,9 @@ void handleSample(const ImuSample& sample) {
         Serial.print(",peak_mag=");      Serial.print(feat.peakPower, 2);
         Serial.print(",read_err=");      Serial.print(readErrors);
         Serial.print(",gaps=");          Serial.print(windowGaps);
-        Serial.print(",gyro_dps=");      Serial.print(feat.gyroMean_dps, 1);
+        Serial.print(",gyro_dps=");      Serial.print(feat.gyroMean_dps, 1); 
         Serial.print(",clip=");          Serial.print(feat.clipped);
+        Serial.print(",axis=");  Serial.print(feat.dominantAxis); // ★ 
         Serial.print(",blocked_pct=");   Serial.print(blockedPct());
         Serial.print(",state=");         Serial.print(det::stateName(detector.state()));
         Serial.print(",count=");         Serial.print(detector.count());

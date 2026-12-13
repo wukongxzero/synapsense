@@ -18,8 +18,8 @@ constexpr float RMS_ON_G        = 0.40f;  // enter: dynamic accel RMS above this
 constexpr float RMS_OFF_G       = 0.27f;  // stay: hysteresis, ~2/3 of RMS_ON_G
 constexpr float BAND_LO_HZ      = 2.5f;   // rhythmic band (vault: ~3-6 Hz; widened by one 0.39 Hz bin each side)
 constexpr float BAND_HI_HZ      = 6.5f;
-constexpr float GYRO_ON_DPS     = 80.0f;  // and the wrist must rotate: mean |angular rate| (dps). Tuned 12-12:
-                                          // every shaking candidate window >= 110 dps; rejects rotation-free
+constexpr float GYRO_ON_DPS     = 50.0f;  // first recordings >= 110 dps , but a hard live shake went down to 53 dps , so 50 , rejects rotation free 
+
                                           // vibration (spec §5 multi-feature confirmation)
 constexpr uint8_t CONFIRM_WINDOWS  = 3;   // 3 in a row ~ 2.4 + 2 x 1.2 = 4.8 s of shaking before the alert
 constexpr uint8_t COOLDOWN_WINDOWS = 24;  // 24 x 1.2 s ~ 29 s quiet time after an alert
