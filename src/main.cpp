@@ -19,6 +19,10 @@ constexpr size_t WINDOW_SIZE = 250; // ~2.4 s @ 104 Hz
 constexpr size_t STEP_SIZE   = 125; // ~1.2 s hop (50% overlap)
 constexpr size_t FFT_SIZE    = 256;
 constexpr float kPi = 3.14159265f;
+// Dominant-frequency search starts here: the lowest bins hold slow arm motion and the on/off
+// envelope of a shake (and clipping), which otherwise win as "0.41 Hz" during violent shaking.
+constexpr float  MIN_PEAK_HZ  = 1.5f;
+constexpr size_t MIN_PEAK_BIN = static_cast<size_t>((MIN_PEAK_HZ * FFT_SIZE) / SAMPLE_RATE_HZ + 0.999f);  // = 4 (1.625 Hz)
 static float hannTable[WINDOW_SIZE];
 constexpr uint32_t MAX_GAPS_PER_WINDOW = 3;   // <=3 of 250 samples missing (~1%) still counts as valid
 
@@ -159,9 +163,9 @@ WindowFeatures extractFeatures(bool isWindowValid) {
 
   computeFFT(vReal, vImag, FFT_SIZE);
 
-  size_t peakBin = 1;
+  size_t peakBin = MIN_PEAK_BIN;
   float maxSpecMag = 0.0f;
-  for (size_t bin = 1; bin <= FFT_SIZE / 2; bin++) {
+  for (size_t bin = MIN_PEAK_BIN; bin <= FFT_SIZE / 2; bin++) {
     float specMag = sqrtf(vReal[bin] * vReal[bin] + vImag[bin] * vImag[bin]);
     if (specMag > maxSpecMag) {
       maxSpecMag = specMag;
