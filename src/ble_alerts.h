@@ -21,6 +21,9 @@ class BleAlerts {
   void record(uint32_t timestampMs) {
     // While a phone is offline, retain the most recent event with its original time.
     std::snprintf(pending_, sizeof(pending_), "ALERT,%lu", static_cast<unsigned long>(timestampMs));
+    // With no subscriber, also store it as the characteristic value so a plain read shows the
+    // latest alert (some phones fail to subscribe). Subscribers still get it once, from poll().
+    if (running_ && !alert_.subscribed()) alert_.writeValue(pending_);
   }
 
   void poll() {

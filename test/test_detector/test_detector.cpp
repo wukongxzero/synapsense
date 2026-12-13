@@ -6,10 +6,11 @@ using det::Detector; using det::Event; using det::State;
 
 static constexpr float SHAKE_RMS = 0.50f, SHAKE_HZ = 4.0f;   // clearly a seizure-like window
 static constexpr float CALM_RMS  = 0.02f, CALM_HZ  = 0.4f;   // rest
+static constexpr float SHAKE_GYRO = 150.0f;                  // dps: the wrist rotates while shaking
 
-static int feed(Detector& d, int n, bool valid, float rms, float hz) {
+static int feed(Detector& d, int n, bool valid, float rms, float hz, float gyro = SHAKE_GYRO) {
   int alerts = 0;
-  for (int i = 0; i < n; ++i) alerts += (d.update(valid, rms, hz) == Event::Alert);
+  for (int i = 0; i < n; ++i) alerts += (d.update(valid, rms, hz, gyro) == Event::Alert);
   return alerts;
 }
 
@@ -93,6 +94,27 @@ void test_hysteresis_keeps_suspect_between_thresholds() {
   TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS - 1, true, between, SHAKE_HZ));
 }
 
+void test_second_event_also_waits_for_release() {  // each alert must reset the release flag
+  Detector d;
+  feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ);          // event 1: alert
+  feed(d, 1 + det::COOLDOWN_WINDOWS, true, CALM_RMS, CALM_HZ);       // released, back to normal
+  TEST_ASSERT_EQUAL(State::Normal, d.state());
+  // Event 2 never stops: exactly one more alert, however long it lasts.
+  TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS + 5 * det::COOLDOWN_WINDOWS, true, SHAKE_RMS, SHAKE_HZ));
+  TEST_ASSERT_EQUAL(State::Cooldown, d.state());
+}
+
+void test_no_rotation_is_not_candidate() {      // strong rhythmic vibration but the wrist doesn't turn
+  Detector d;
+  TEST_ASSERT_EQUAL(0, feed(d, 20, true, SHAKE_RMS, SHAKE_HZ, det::GYRO_ON_DPS - 1.0f));
+  TEST_ASSERT_EQUAL(State::Normal, d.state());
+}
+
+void test_gyro_threshold_is_inclusive() {
+  Detector d;
+  TEST_ASSERT_EQUAL(1, feed(d, det::CONFIRM_WINDOWS, true, SHAKE_RMS, SHAKE_HZ, det::GYRO_ON_DPS));
+}
+
 void test_invalid_windows_hold_state() {
   Detector d;
   feed(d, det::CONFIRM_WINDOWS - 1, true, SHAKE_RMS, SHAKE_HZ);
@@ -119,6 +141,9 @@ int main(int, char**) {
   RUN_TEST(test_wrong_frequency_is_not_candidate);
   RUN_TEST(test_weak_rhythm_is_not_candidate);
   RUN_TEST(test_hysteresis_keeps_suspect_between_thresholds);
+  RUN_TEST(test_second_event_also_waits_for_release);
+  RUN_TEST(test_no_rotation_is_not_candidate);
+  RUN_TEST(test_gyro_threshold_is_inclusive);
   RUN_TEST(test_invalid_windows_hold_state);
   RUN_TEST(test_band_edges_inclusive);
   return UNITY_END();
