@@ -370,8 +370,9 @@ void setup() {
 #endif
   pinMode(LED_RED, OUTPUT);
   pinMode(LED_BLUE, OUTPUT);
-  digitalWrite(LED_RED, HIGH);
-  digitalWrite(LED_BLUE, HIGH);
+  digitalWrite(LED_RED, HIGH); //switching it off //depends on which pin you are connecting to 
+  digitalWrite(LED_BLUE, HIGH); 
+
 
   // Configure IMU settings BEFORE begin()
   myIMU.settings.accelEnabled    = 1;
