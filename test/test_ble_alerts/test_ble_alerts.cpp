@@ -61,6 +61,16 @@ void test_unsuccessful_write_retries_without_duplicating_the_event() {
   TEST_ASSERT_EQUAL_STRING("ALERT,0", characteristic.value.c_str());
 }
 
+void test_unsubscribed_read_shows_the_latest_alert() {
+  BleAlerts alerts;
+  TEST_ASSERT_TRUE(alerts.begin());
+  auto& characteristic = *BLE.registered->characteristic;
+  alerts.record(7000);
+  alerts.poll();
+  TEST_ASSERT_EQUAL_STRING("ALERT,7000", characteristic.value.c_str());
+  TEST_ASSERT_EQUAL(0, characteristic.notifications);
+}
+
 void test_failed_radio_start_disables_ble_polling() {
   BLE.available = false;
   BleAlerts alerts;
@@ -75,6 +85,7 @@ int main(int, char**) {
   RUN_TEST(test_subscribed_phone_gets_one_message_per_event);
   RUN_TEST(test_subscription_delivers_only_the_latest_unsent_event);
   RUN_TEST(test_unsuccessful_write_retries_without_duplicating_the_event);
+  RUN_TEST(test_unsubscribed_read_shows_the_latest_alert);
   RUN_TEST(test_failed_radio_start_disables_ble_polling);
   return UNITY_END();
 }
