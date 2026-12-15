@@ -368,6 +368,7 @@ void setup() {
 #ifdef RECORD_CSV
   Serial.begin(115200);
 #endif
+  delay(1000);  // let the IMU finish powering up first: without it some boards never start the FIFO
   pinMode(LED_RED, OUTPUT);
   pinMode(LED_BLUE, OUTPUT);
   digitalWrite(LED_RED, HIGH); //switching it off //depends on which pin you are connecting to 
